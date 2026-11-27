@@ -5,9 +5,11 @@
 #include <boost/beast/core.hpp>
 #include <boost/beast/http.hpp>
 
+#include <array>
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 
 namespace mini_wallet {
 
@@ -20,6 +22,8 @@ class Session : public std::enable_shared_from_this<Session> {
   private:
     void doRead();
     void onRead(boost::beast::error_code ec, std::size_t bytes);
+    void sendError(boost::beast::http::status status, std::string_view message,
+                   unsigned version, bool keepAlive);
     void logRequest(
         const boost::beast::http::request<boost::beast::http::string_body> &req)
         const;
@@ -28,6 +32,8 @@ class Session : public std::enable_shared_from_this<Session> {
     void onWrite(bool keepAlive, boost::beast::error_code ec,
                  std::size_t bytes);
     void doClose();
+    void doDrain();
+    void onDrain(boost::beast::error_code ec, std::size_t bytes);
 
     boost::beast::tcp_stream stream_;
     boost::beast::flat_buffer buffer_;
@@ -35,6 +41,7 @@ class Session : public std::enable_shared_from_this<Session> {
         boost::beast::http::request_parser<boost::beast::http::string_body>>
         parser_;
     boost::beast::http::response<boost::beast::http::string_body> response_;
+    std::array<char, 4096> drain_{};
     std::string remote_;
 };
 

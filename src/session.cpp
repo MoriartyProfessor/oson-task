@@ -16,6 +16,7 @@ using tcp = net::ip::tcp;
 namespace {
 
 constexpr auto kTimeout = std::chrono::seconds(30);
+constexpr auto kDrainTimeout = std::chrono::seconds(5);
 constexpr std::uint64_t kBodyLimit = 1024 * 1024;
 
 std::string_view sv(beast::string_view s) { return {s.data(), s.size()}; }
@@ -55,6 +56,15 @@ void Session::onRead(beast::error_code ec, std::size_t) {
     if (ec == http::error::end_of_stream)
         return doClose();
 
+    if (ec == http::error::body_limit) {
+        spdlog::warn("{} {} {} rejected: body exceeds {} bytes", remote_,
+                     sv(parser_->get().method_string()),
+                     sv(parser_->get().target()), kBodyLimit);
+        return sendError(http::status::payload_too_large,
+                         "request body too large", parser_->get().version(),
+                         false);
+    }
+
     if (ec) {
         if (ec != beast::error::timeout)
             spdlog::warn("Read from {} failed: {}", remote_, ec.message());
@@ -64,11 +74,16 @@ void Session::onRead(beast::error_code ec, std::size_t) {
     auto req = parser_->release();
     logRequest(req);
 
-    http::response<http::string_body> res{http::status::not_implemented,
-                                          req.version()};
+    sendError(http::status::not_implemented, "not implemented", req.version(),
+              req.keep_alive());
+}
+
+void Session::sendError(http::status status, std::string_view message,
+                        unsigned version, bool keepAlive) {
+    http::response<http::string_body> res{status, version};
     res.set(http::field::content_type, "application/json");
-    res.keep_alive(req.keep_alive());
-    res.body() = R"({"error":"not implemented"})";
+    res.keep_alive(keepAlive);
+    res.body() = R"({"error":")" + std::string(message) + R"("})";
     res.prepare_payload();
 
     sendResponse(std::move(res));
@@ -112,7 +127,24 @@ void Session::onWrite(bool keepAlive, beast::error_code ec, std::size_t) {
 void Session::doClose() {
     beast::error_code ec;
     stream_.socket().shutdown(tcp::socket::shutdown_send, ec);
-    spdlog::debug("Connection closed: {}", remote_);
+
+    stream_.expires_after(kDrainTimeout);
+    doDrain();
+}
+
+void Session::doDrain() {
+    stream_.async_read_some(
+        net::buffer(drain_),
+        beast::bind_front_handler(&Session::onDrain, shared_from_this()));
+}
+
+void Session::onDrain(beast::error_code ec, std::size_t) {
+    if (ec) {
+        spdlog::debug("Connection closed: {}", remote_);
+        return;
+    }
+
+    doDrain();
 }
 
 } // namespace mini_wallet
