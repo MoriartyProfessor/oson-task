@@ -15,14 +15,21 @@ endif()
 include(GoogleTest)
 
 add_executable(mini_wallet_tests
-    test.cpp
+    unit/test.cpp
+    ${PROJECT_SOURCE_DIR}/src/http/response.cpp
+    ${PROJECT_SOURCE_DIR}/src/http/router.cpp
 )
 
 target_include_directories(mini_wallet_tests PRIVATE
     ${PROJECT_SOURCE_DIR}/src
 )
+target_include_directories(mini_wallet_tests SYSTEM PRIVATE
+    ${RAPIDJSON_INCLUDE_DIR}
+)
 
 target_link_libraries(mini_wallet_tests PRIVATE
+    Boost::headers
+    spdlog::spdlog
     GTest::gtest_main
 )
 

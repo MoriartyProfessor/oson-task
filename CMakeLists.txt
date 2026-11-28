@@ -13,11 +13,13 @@ find_package(spdlog REQUIRED)
 
 find_path(RAPIDJSON_INCLUDE_DIR rapidjson/document.h REQUIRED)
 
-add_executable(mini_wallet
-    src/main.cpp
-    src/http/server.cpp
-    src/http/session.cpp
-)
+ add_executable(mini_wallet
+     src/main.cpp
+     src/http/response.cpp
+     src/http/router.cpp
+     src/http/server.cpp
+     src/http/session.cpp
+ )
 
 target_include_directories(mini_wallet PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src
