@@ -2,6 +2,7 @@
 
 #include <charconv>
 #include <string_view>
+#include <utility>
 
 namespace mini_wallet::db {
 
@@ -187,6 +188,39 @@ Transfer WalletRepository::transfer(const std::string &from,
         tx.commit();
         return Transfer{std::string(recorded.value(0, 0)),
                         toInt64(fromBalance), toInt64(toBalance)};
+    });
+}
+
+std::vector<HistoryEntry> WalletRepository::history(const std::string &id,
+                                                    std::int64_t limit,
+                                                    std::int64_t offset) {
+    return translated([&] {
+        auto conn = pool_.acquire();
+        if (conn->exec("SELECT 1 FROM wallets WHERE id = $1", {id}).rows() == 0)
+            throw WalletError(Code::NotFound);
+
+        const auto result = conn->exec(
+            "SELECT id, kind, amount, balance_after, transfer_id,"
+            " to_char(created_at AT TIME ZONE 'UTC',"
+            "         'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"')"
+            " FROM history_book WHERE wallet_id = $1"
+            " ORDER BY id DESC LIMIT $2 OFFSET $3",
+            {id, std::to_string(limit), std::to_string(offset)});
+
+        std::vector<HistoryEntry> entries;
+        entries.reserve(static_cast<std::size_t>(result.rows()));
+        for (int row = 0; row < result.rows(); ++row) {
+            std::optional<std::string> transferId;
+            if (!result.isNull(row, 4))
+                transferId.emplace(result.value(row, 4));
+            entries.push_back({toInt64(result.value(row, 0)),
+                               std::string(result.value(row, 1)),
+                               toInt64(result.value(row, 2)),
+                               toInt64(result.value(row, 3)),
+                               std::move(transferId),
+                               std::string(result.value(row, 5))});
+        }
+        return entries;
     });
 }
 

@@ -4,8 +4,10 @@
 #include "pool.hpp"
 
 #include <cstdint>
+#include <optional>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 namespace mini_wallet::db {
 
@@ -40,6 +42,15 @@ struct Transfer {
     std::int64_t toBalance;
 };
 
+struct HistoryEntry {
+    std::int64_t id;
+    std::string kind;
+    std::int64_t amount;
+    std::int64_t balanceAfter;
+    std::optional<std::string> transferId;
+    std::string createdAt;
+};
+
 class WalletRepository {
   public:
     explicit WalletRepository(ConnectionPool &pool) noexcept : pool_(pool) {}
@@ -49,6 +60,8 @@ class WalletRepository {
     std::int64_t topup(const std::string &id, std::int64_t amount);
     Transfer transfer(const std::string &from, const std::string &to,
                       std::int64_t amount);
+    std::vector<HistoryEntry> history(const std::string &id,
+                                      std::int64_t limit, std::int64_t offset);
 
   private:
     ConnectionPool &pool_;

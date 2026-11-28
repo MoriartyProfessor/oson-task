@@ -4,7 +4,10 @@
 #include <rapidjson/stringbuffer.h>
 #include <rapidjson/writer.h>
 
+#include <charconv>
 #include <cstdint>
+#include <limits>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -61,6 +64,48 @@ std::int64_t amountField(const rapidjson::Document &doc) {
     return it->value.GetInt64();
 }
 
+constexpr std::int64_t kDefaultHistoryLimit = 20;
+constexpr std::int64_t kMaxHistoryLimit = 100;
+
+std::optional<std::string_view> queryParam(const Request &req,
+                                           std::string_view name) {
+    const std::string_view target(req.target().data(), req.target().size());
+    const auto question = target.find('?');
+    if (question == std::string_view::npos)
+        return std::nullopt;
+
+    std::optional<std::string_view> found;
+    auto query = target.substr(question + 1);
+    while (!query.empty()) {
+        const auto amp = query.find('&');
+        const auto pair = query.substr(0, amp);
+        const auto eq = pair.find('=');
+        if (pair.substr(0, eq) == name)
+            found = eq == std::string_view::npos ? std::string_view{}
+                                                 : pair.substr(eq + 1);
+        if (amp == std::string_view::npos)
+            break;
+        query.remove_prefix(amp + 1);
+    }
+    return found;
+}
+
+std::int64_t queryInt(const Request &req, std::string_view name,
+                      std::int64_t fallback, std::int64_t min,
+                      std::int64_t max, const char *error) {
+    const auto text = queryParam(req, name);
+    if (!text)
+        return fallback;
+
+    std::int64_t value = 0;
+    const auto end = text->data() + text->size();
+    const auto [ptr, ec] = std::from_chars(text->data(), end, value);
+    if (text->empty() || ec != std::errc{} || ptr != end || value < min ||
+        value > max)
+        throw RequestError(http::status::bad_request, error);
+    return value;
+}
+
 void put(Writer &writer, const char *key, const std::string &value) {
     writer.Key(key);
     writer.String(value.data(), static_cast<rapidjson::SizeType>(value.size()));
@@ -69,6 +114,14 @@ void put(Writer &writer, const char *key, const std::string &value) {
 void put(Writer &writer, const char *key, std::int64_t value) {
     writer.Key(key);
     writer.Int64(value);
+}
+
+void put(Writer &writer, const char *key,
+         const std::optional<std::string> &value) {
+    if (value)
+        return put(writer, key, *value);
+    writer.Key(key);
+    writer.Null();
 }
 
 template <typename Fill> Response json(http::status status, Fill &&fill) {
@@ -144,6 +197,38 @@ void addWalletRoutes(Router &router, db::WalletRepository &wallets) {
                      return json(http::status::ok, [&](Writer &w) {
                          put(w, "id", id);
                          put(w, "balance", balance);
+                     });
+                 });
+             })
+        .add(http::verb::get, "/wallets/{id}/history",
+             [&wallets](const Request &req, const PathParams &params) {
+                 return handled([&] {
+                     const auto &id = params.at("id");
+                     const auto limit = queryInt(
+                         req, "limit", kDefaultHistoryLimit, 1,
+                         kMaxHistoryLimit, "'limit' must be between 1 and 100");
+                     const auto offset = queryInt(
+                         req, "offset", 0, 0,
+                         std::numeric_limits<std::int64_t>::max(),
+                         "'offset' must be a non-negative integer");
+                     const auto entries = wallets.history(id, limit, offset);
+                     return json(http::status::ok, [&](Writer &w) {
+                         put(w, "id", id);
+                         put(w, "limit", limit);
+                         put(w, "offset", offset);
+                         w.Key("items");
+                         w.StartArray();
+                         for (const auto &entry : entries) {
+                             w.StartObject();
+                             put(w, "id", entry.id);
+                             put(w, "kind", entry.kind);
+                             put(w, "amount", entry.amount);
+                             put(w, "balance_after", entry.balanceAfter);
+                             put(w, "transfer_id", entry.transferId);
+                             put(w, "created_at", entry.createdAt);
+                             w.EndObject();
+                         }
+                         w.EndArray();
                      });
                  });
              })

@@ -1,7 +1,6 @@
 #include "db/pool.hpp"
 #include "db/wallets.hpp"
 #include "http/handlers.hpp"
-#include "http/response.hpp"
 #include "http/router.hpp"
 #include "http/server.hpp"
 
@@ -17,18 +16,8 @@ constexpr std::size_t kDbPoolSize = 8;
 constexpr std::chrono::milliseconds kDbAcquireTimeout{2000};
 
 mini_wallet::Router makeRouter(mini_wallet::db::WalletRepository &wallets) {
-    namespace http = boost::beast::http;
-    using mini_wallet::PathParams;
-    using mini_wallet::Request;
-
-    const auto notImplemented = [](const Request &, const PathParams &) {
-        return mini_wallet::errorResponse(http::status::not_implemented,
-                                          "not implemented");
-    };
-
     mini_wallet::Router router;
     mini_wallet::addWalletRoutes(router, wallets);
-    router.add(http::verb::get, "/wallets/{id}/history", notImplemented);
     return router;
 }
 
