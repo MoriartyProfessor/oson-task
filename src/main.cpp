@@ -1,11 +1,19 @@
+#include "db/pool.hpp"
+#include "db/wallets.hpp"
 #include "http/response.hpp"
 #include "http/router.hpp"
 #include "http/server.hpp"
 
+#include <chrono>
+#include <cstdlib>
+#include <exception>
 #include <memory>
 #include <spdlog/spdlog.h>
 
 namespace {
+
+constexpr std::size_t kDbPoolSize = 8;
+constexpr std::chrono::milliseconds kDbAcquireTimeout{2000};
 
 mini_wallet::Router makeRouter() {
     namespace http = boost::beast::http;
@@ -30,6 +38,23 @@ mini_wallet::Router makeRouter() {
 
 int main() {
     spdlog::info("MiniWallet starting");
+
+    const char *dbUrl = std::getenv("MINI_WALLET_DB_URL");
+    if (!dbUrl || !*dbUrl) {
+        spdlog::critical("MINI_WALLET_DB_URL is not set");
+        return EXIT_FAILURE;
+    }
+
+    std::unique_ptr<mini_wallet::db::ConnectionPool> pool;
+    try {
+        pool = std::make_unique<mini_wallet::db::ConnectionPool>(
+            dbUrl, kDbPoolSize, kDbAcquireTimeout);
+    } catch (const std::exception &e) {
+        spdlog::critical("Database setup failed: {}", e.what());
+        return EXIT_FAILURE;
+    }
+    mini_wallet::db::WalletRepository wallets(*pool);
+
     const auto router = makeRouter();
     boost::asio::io_context ioc;
     std::make_shared<mini_wallet::Server>(
