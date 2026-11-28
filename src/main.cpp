@@ -1,3 +1,4 @@
+#include "config.hpp"
 #include "db/pool.hpp"
 #include "db/wallets.hpp"
 #include "http/handlers.hpp"
@@ -5,17 +6,17 @@
 #include "http/server.hpp"
 
 #include <boost/asio/thread_pool.hpp>
+#include <spdlog/sinks/basic_file_sink.h>
+#include <spdlog/sinks/stdout_color_sinks.h>
+#include <spdlog/spdlog.h>
 
-#include <chrono>
 #include <cstdlib>
 #include <exception>
 #include <memory>
-#include <spdlog/spdlog.h>
+#include <thread>
+#include <vector>
 
 namespace {
-
-constexpr std::size_t kDbPoolSize = 8;
-constexpr std::chrono::milliseconds kDbAcquireTimeout{2000};
 
 mini_wallet::Router makeRouter(mini_wallet::db::WalletRepository &wallets) {
     mini_wallet::Router router;
@@ -23,21 +24,40 @@ mini_wallet::Router makeRouter(mini_wallet::db::WalletRepository &wallets) {
     return router;
 }
 
+void setupLogging(const mini_wallet::Config &config) {
+    auto logger =
+        config.logFile
+            ? spdlog::basic_logger_mt("mini_wallet", *config.logFile)
+            : spdlog::stdout_color_mt("mini_wallet");
+    logger->set_level(config.logLevel);
+    logger->flush_on(config.logLevel);
+    spdlog::set_default_logger(std::move(logger));
+}
+
 } // namespace
 
 int main() {
-    spdlog::info("MiniWallet starting");
-
-    const char *dbUrl = std::getenv("MINI_WALLET_DB_URL");
-    if (!dbUrl || !*dbUrl) {
-        spdlog::critical("MINI_WALLET_DB_URL is not set");
+    mini_wallet::Config config;
+    try {
+        config = mini_wallet::loadConfigFromEnv();
+        setupLogging(config);
+    } catch (const std::exception &e) {
+        spdlog::critical("Configuration failed: {}", e.what());
         return EXIT_FAILURE;
     }
+
+    spdlog::info("MiniWallet starting");
+    spdlog::info("Config: port={} db_pool_size={} db_acquire_timeout_ms={} "
+                 "io_threads={} log_level={} log_file={}",
+                 config.port, config.dbPoolSize,
+                 config.dbAcquireTimeout.count(), config.ioThreads,
+                 spdlog::level::to_string_view(config.logLevel),
+                 config.logFile.value_or("<console>"));
 
     std::unique_ptr<mini_wallet::db::ConnectionPool> pool;
     try {
         pool = std::make_unique<mini_wallet::db::ConnectionPool>(
-            dbUrl, kDbPoolSize, kDbAcquireTimeout);
+            config.dbUrl, config.dbPoolSize, config.dbAcquireTimeout);
     } catch (const std::exception &e) {
         spdlog::critical("Database setup failed: {}", e.what());
         return EXIT_FAILURE;
@@ -45,12 +65,26 @@ int main() {
     mini_wallet::db::WalletRepository wallets(*pool);
 
     const auto router = makeRouter(wallets);
-    boost::asio::io_context ioc;
-    boost::asio::thread_pool dbWorkers(kDbPoolSize);
-    std::make_shared<mini_wallet::Server>(
-        ioc, boost::asio::ip::tcp::endpoint{boost::asio::ip::tcp::v4(), 8080},
-        router, dbWorkers.get_executor())
-        ->run();
+    boost::asio::io_context ioc(static_cast<int>(config.ioThreads));
+    boost::asio::thread_pool dbWorkers(config.dbPoolSize);
+    try {
+        std::make_shared<mini_wallet::Server>(
+            ioc,
+            boost::asio::ip::tcp::endpoint{boost::asio::ip::tcp::v4(),
+                                           config.port},
+            router, dbWorkers.get_executor())
+            ->run();
+    } catch (const std::exception &e) {
+        spdlog::critical("Server setup failed: {}", e.what());
+        return EXIT_FAILURE;
+    }
+
+    std::vector<std::thread> ioThreads;
+    ioThreads.reserve(config.ioThreads - 1);
+    for (std::size_t i = 1; i < config.ioThreads; ++i)
+        ioThreads.emplace_back([&ioc] { ioc.run(); });
     ioc.run();
+    for (auto &thread : ioThreads)
+        thread.join();
     return 0;
 }

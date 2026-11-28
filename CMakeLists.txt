@@ -15,6 +15,7 @@ find_path(RAPIDJSON_INCLUDE_DIR rapidjson/document.h REQUIRED)
 
  add_executable(mini_wallet
      src/main.cpp
+     src/config.cpp
      src/db/connection.cpp
      src/db/pool.cpp
      src/db/wallets.cpp
