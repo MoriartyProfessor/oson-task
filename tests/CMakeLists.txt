@@ -36,8 +36,8 @@ target_link_libraries(mini_wallet_tests PRIVATE
 gtest_discover_tests(mini_wallet_tests)
 
 add_executable(mini_wallet_db_tests
-    db/connection_test.cpp
-    db/pool_test.cpp
+    unit/db/connection_test.cpp
+    unit/db/pool_test.cpp
     ${PROJECT_SOURCE_DIR}/src/db/connection.cpp
     ${PROJECT_SOURCE_DIR}/src/db/pool.cpp
 )
