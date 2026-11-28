@@ -22,6 +22,7 @@ class Session : public std::enable_shared_from_this<Session> {
             boost::asio::any_io_executor worker);
 
     void run();
+    void stop();
 
   private:
     void doRead();
@@ -49,6 +50,8 @@ class Session : public std::enable_shared_from_this<Session> {
     boost::beast::http::response<boost::beast::http::string_body> response_;
     std::array<char, 4096> drain_{};
     std::string remote_;
+    bool reading_ = false;
+    bool stopping_ = false;
 };
 
 } // namespace mini_wallet

@@ -1,9 +1,12 @@
 #include "server.hpp"
 #include "session.hpp"
 
+#include <boost/asio/post.hpp>
 #include <boost/asio/strand.hpp>
 #include <boost/beast/core/bind_handler.hpp>
 #include <spdlog/spdlog.h>
+
+#include <algorithm>
 
 namespace mini_wallet {
 
@@ -27,6 +30,27 @@ Server::Server(boost::asio::io_context &ioc,
 
 void Server::run() { doAccept(); }
 
+void Server::stop() {
+    net::post(acceptor_.get_executor(), [self = shared_from_this()] {
+        if (self->stopped_)
+            return;
+        self->stopped_ = true;
+
+        beast::error_code ec;
+        self->acceptor_.close(ec);
+
+        std::size_t open = 0;
+        for (const auto &weak : self->sessions_) {
+            if (const auto session = weak.lock()) {
+                session->stop();
+                ++open;
+            }
+        }
+        self->sessions_.clear();
+        spdlog::info("Stopped accepting; closing {} open connection(s)", open);
+    });
+}
+
 void Server::doAccept() {
     acceptor_.async_accept(
         net::make_strand(ioc_),
@@ -34,12 +58,23 @@ void Server::doAccept() {
 }
 
 void Server::onAccept(beast::error_code ec, tcp::socket socket) {
+    if (stopped_)
+        return;
+
     if (ec) {
         if (ec == net::error::operation_aborted)
             return;
         spdlog::warn("Accept failed: {}", ec.message());
     } else {
-        std::make_shared<Session>(std::move(socket), router_, worker_)->run();
+        sessions_.erase(std::remove_if(sessions_.begin(), sessions_.end(),
+                                       [](const std::weak_ptr<Session> &s) {
+                                           return s.expired();
+                                       }),
+                        sessions_.end());
+        auto session =
+            std::make_shared<Session>(std::move(socket), router_, worker_);
+        sessions_.push_back(session);
+        session->run();
     }
 
     doAccept();

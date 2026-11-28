@@ -5,11 +5,13 @@
 #include "http/router.hpp"
 #include "http/server.hpp"
 
+#include <boost/asio/signal_set.hpp>
 #include <boost/asio/thread_pool.hpp>
 #include <spdlog/sinks/basic_file_sink.h>
 #include <spdlog/sinks/stdout_color_sinks.h>
 #include <spdlog/spdlog.h>
 
+#include <csignal>
 #include <cstdlib>
 #include <exception>
 #include <memory>
@@ -67,17 +69,28 @@ int main() {
     const auto router = makeRouter(wallets);
     boost::asio::io_context ioc(static_cast<int>(config.ioThreads));
     boost::asio::thread_pool dbWorkers(config.dbPoolSize);
+    std::shared_ptr<mini_wallet::Server> server;
     try {
-        std::make_shared<mini_wallet::Server>(
+        server = std::make_shared<mini_wallet::Server>(
             ioc,
             boost::asio::ip::tcp::endpoint{boost::asio::ip::tcp::v4(),
                                            config.port},
-            router, dbWorkers.get_executor())
-            ->run();
+            router, dbWorkers.get_executor());
+        server->run();
     } catch (const std::exception &e) {
         spdlog::critical("Server setup failed: {}", e.what());
         return EXIT_FAILURE;
     }
+
+    boost::asio::signal_set signals(ioc, SIGINT, SIGTERM);
+    signals.async_wait([&](const boost::system::error_code &ec, int signal) {
+        if (ec)
+            return;
+        spdlog::info("Received signal {}, shutting down", signal);
+        boost::system::error_code ignored;
+        signals.clear(ignored);
+        server->stop();
+    });
 
     std::vector<std::thread> ioThreads;
     ioThreads.reserve(config.ioThreads - 1);
@@ -86,5 +99,8 @@ int main() {
     ioc.run();
     for (auto &thread : ioThreads)
         thread.join();
+
+    dbWorkers.join();
+    spdlog::info("MiniWallet stopped");
     return 0;
 }

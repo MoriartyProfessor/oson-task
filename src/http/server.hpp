@@ -9,8 +9,11 @@
 #include <boost/beast/core/error.hpp>
 
 #include <memory>
+#include <vector>
 
 namespace mini_wallet {
+
+class Session;
 
 class Server : public std::enable_shared_from_this<Server> {
   public:
@@ -19,6 +22,7 @@ class Server : public std::enable_shared_from_this<Server> {
            const Router &router, boost::asio::any_io_executor worker);
 
     void run();
+    void stop();
 
   private:
     void doAccept();
@@ -29,6 +33,8 @@ class Server : public std::enable_shared_from_this<Server> {
     boost::asio::ip::tcp::acceptor acceptor_;
     const Router &router_;
     boost::asio::any_io_executor worker_;
+    std::vector<std::weak_ptr<Session>> sessions_;
+    bool stopped_ = false;
 };
 
 } // namespace mini_wallet

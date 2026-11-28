@@ -44,7 +44,19 @@ void Session::run() {
         beast::bind_front_handler(&Session::doRead, shared_from_this()));
 }
 
+void Session::stop() {
+    net::post(stream_.get_executor(), [self = shared_from_this()] {
+        self->stopping_ = true;
+        if (self->reading_)
+            self->stream_.cancel();
+    });
+}
+
 void Session::doRead() {
+    if (stopping_)
+        return doClose();
+
+    reading_ = true;
     parser_.emplace();
     parser_->body_limit(kBodyLimit);
 
@@ -56,6 +68,13 @@ void Session::doRead() {
 }
 
 void Session::onRead(beast::error_code ec, std::size_t) {
+    reading_ = false;
+
+    if (ec && stopping_) {
+        spdlog::debug("Connection closed for shutdown: {}", remote_);
+        return;
+    }
+
     if (ec == http::error::end_of_stream)
         return doClose();
 
@@ -78,7 +97,9 @@ void Session::onRead(beast::error_code ec, std::size_t) {
     logRequest(req);
 
     net::post(worker_, [self = shared_from_this(), req = std::move(req),
-                        io = stream_.get_executor()]() mutable {
+                        io = net::prefer(
+                            stream_.get_executor(),
+                            net::execution::outstanding_work.tracked)]() mutable {
         auto res = self->router_.route(req);
         net::post(io, [self = std::move(self), res = std::move(res)]() mutable {
             self->sendResponse(std::move(res));
@@ -112,6 +133,8 @@ void Session::logRequest(const http::request<http::string_body> &req) const {
 
 void Session::sendResponse(http::response<http::string_body> &&res) {
     response_ = std::move(res);
+    if (stopping_)
+        response_.keep_alive(false);
     const bool keepAlive = response_.keep_alive();
 
     stream_.expires_after(kTimeout);
