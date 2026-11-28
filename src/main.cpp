@@ -1,5 +1,6 @@
 #include "db/pool.hpp"
 #include "db/wallets.hpp"
+#include "http/handlers.hpp"
 #include "http/response.hpp"
 #include "http/router.hpp"
 #include "http/server.hpp"
@@ -15,7 +16,7 @@ namespace {
 constexpr std::size_t kDbPoolSize = 8;
 constexpr std::chrono::milliseconds kDbAcquireTimeout{2000};
 
-mini_wallet::Router makeRouter() {
+mini_wallet::Router makeRouter(mini_wallet::db::WalletRepository &wallets) {
     namespace http = boost::beast::http;
     using mini_wallet::PathParams;
     using mini_wallet::Request;
@@ -26,11 +27,8 @@ mini_wallet::Router makeRouter() {
     };
 
     mini_wallet::Router router;
-    router.add(http::verb::post, "/wallets", notImplemented)
-        .add(http::verb::get, "/wallets/{id}", notImplemented)
-        .add(http::verb::post, "/wallets/{id}/topup", notImplemented)
-        .add(http::verb::get, "/wallets/{id}/history", notImplemented)
-        .add(http::verb::post, "/transfers", notImplemented);
+    mini_wallet::addWalletRoutes(router, wallets);
+    router.add(http::verb::get, "/wallets/{id}/history", notImplemented);
     return router;
 }
 
@@ -55,7 +53,7 @@ int main() {
     }
     mini_wallet::db::WalletRepository wallets(*pool);
 
-    const auto router = makeRouter();
+    const auto router = makeRouter(wallets);
     boost::asio::io_context ioc;
     std::make_shared<mini_wallet::Server>(
         ioc, boost::asio::ip::tcp::endpoint{boost::asio::ip::tcp::v4(), 8080},
