@@ -17,10 +17,13 @@ CREATE TABLE transfers (
     from_wallet  UUID        NOT NULL REFERENCES wallets (id),
     to_wallet    UUID        NOT NULL REFERENCES wallets (id),
     amount       BIGINT      NOT NULL,
+    idempotency_key TEXT     UNIQUE,
     created_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
 
     CONSTRAINT transfers_amount_positive CHECK (amount > 0),
-    CONSTRAINT transfers_distinct_wallets CHECK (from_wallet <> to_wallet)
+    CONSTRAINT transfers_distinct_wallets CHECK (from_wallet <> to_wallet),
+    CONSTRAINT transfers_idempotency_key_length
+        CHECK (char_length(idempotency_key) BETWEEN 1 AND 255)
 );
 
 CREATE TABLE history_book (

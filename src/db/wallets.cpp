@@ -28,6 +28,8 @@ const char *describe(Code code) {
         return "insufficient funds";
     case Code::BalanceOverflow:
         return "balance would overflow";
+    case Code::IdempotencyKeyReused:
+        return "idempotency key was already used for a different transfer";
     }
     return "wallet error";
 }
@@ -139,7 +141,8 @@ std::int64_t WalletRepository::topup(const std::string &id,
 
 Transfer WalletRepository::transfer(const std::string &from,
                                     const std::string &to,
-                                    std::int64_t amount) {
+                                    std::int64_t amount,
+                                    const std::optional<std::string> &idempotencyKey) {
     requirePositive(amount);
     return translated([&] {
         auto conn = pool_.acquire();
@@ -149,6 +152,31 @@ Transfer WalletRepository::transfer(const std::string &from,
 
         Transaction tx(*conn);
         const auto value = std::to_string(amount);
+        const auto key = idempotencyKey.value_or("");
+
+        if (idempotencyKey) {
+            conn->exec("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
+                       {key});
+            const auto previous = conn->exec(
+                "SELECT t.id,"
+                " t.from_wallet = $2::uuid AND t.to_wallet = $3::uuid"
+                "   AND t.amount = $4::bigint,"
+                " o.balance_after, i.balance_after"
+                " FROM transfers t"
+                " JOIN history_book o"
+                "   ON o.transfer_id = t.id AND o.kind = 'transfer_out'"
+                " JOIN history_book i"
+                "   ON i.transfer_id = t.id AND i.kind = 'transfer_in'"
+                " WHERE t.idempotency_key = $1",
+                {key, from, to, value});
+            if (previous.rows() != 0) {
+                if (previous.value(0, 1) != "t")
+                    throw WalletError(Code::IdempotencyKeyReused);
+                return Transfer{std::string(previous.value(0, 0)),
+                                toInt64(previous.value(0, 2)),
+                                toInt64(previous.value(0, 3))};
+            }
+        }
 
         const auto locked =
             conn->exec("SELECT 1 FROM wallets WHERE id IN ($1, $2) "
@@ -173,8 +201,9 @@ Transfer WalletRepository::transfer(const std::string &from,
         const std::string toBalance(credit.value(0, 0));
         const auto recorded = conn->exec(
             "WITH t AS ("
-            "  INSERT INTO transfers (from_wallet, to_wallet, amount)"
-            "  VALUES ($1, $2, $3) RETURNING id)"
+            "  INSERT INTO transfers"
+            "    (from_wallet, to_wallet, amount, idempotency_key)"
+            "  VALUES ($1, $2, $3, NULLIF($6, '')) RETURNING id)"
             " INSERT INTO history_book"
             "   (wallet_id, kind, amount, balance_after, transfer_id)"
             " SELECT $1::uuid, 'transfer_out', -$3::bigint, $4::bigint, id"
@@ -183,7 +212,7 @@ Transfer WalletRepository::transfer(const std::string &from,
             " SELECT $2::uuid, 'transfer_in', $3::bigint, $5::bigint, id"
             " FROM t"
             " RETURNING transfer_id",
-            {from, to, value, fromBalance, toBalance});
+            {from, to, value, fromBalance, toBalance, key});
 
         tx.commit();
         return Transfer{std::string(recorded.value(0, 0)),

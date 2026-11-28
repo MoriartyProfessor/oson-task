@@ -20,6 +20,7 @@ class WalletError : public std::runtime_error {
         SameWallet,
         InsufficientFunds,
         BalanceOverflow,
+        IdempotencyKeyReused,
     };
 
     explicit WalletError(Code code);
@@ -59,7 +60,8 @@ class WalletRepository {
     Wallet find(const std::string &id);
     std::int64_t topup(const std::string &id, std::int64_t amount);
     Transfer transfer(const std::string &from, const std::string &to,
-                      std::int64_t amount);
+                      std::int64_t amount,
+                      const std::optional<std::string> &idempotencyKey = {});
     std::vector<HistoryEntry> history(const std::string &id,
                                       std::int64_t limit, std::int64_t offset);
 

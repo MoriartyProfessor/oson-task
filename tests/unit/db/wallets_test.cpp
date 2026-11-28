@@ -209,6 +209,101 @@ TEST_F(WalletRepositoryTest, TransferOverflowIsRejectedAndRolledBack) {
     EXPECT_EQ(scalar("SELECT count(*) FROM transfers"), "0");
 }
 
+TEST_F(WalletRepositoryTest, RepeatedIdempotencyKeyTransfersOnce) {
+    const auto from = funded(1000);
+    const auto to = funded(0);
+
+    const auto first = wallets().transfer(from, to, 300, "key-1");
+    wallets().topup(from, 50);
+    const auto second = wallets().transfer(from, to, 300, "key-1");
+
+    EXPECT_EQ(second.id, first.id);
+    EXPECT_EQ(second.fromBalance, 700);
+    EXPECT_EQ(second.toBalance, 300);
+    EXPECT_EQ(wallets().find(from).balance, 750);
+    EXPECT_EQ(wallets().find(to).balance, 300);
+    EXPECT_EQ(scalar("SELECT count(*) FROM transfers"), "1");
+    EXPECT_EQ(scalar("SELECT idempotency_key FROM transfers WHERE id = $1",
+                     {first.id}),
+              "key-1");
+}
+
+TEST_F(WalletRepositoryTest, IdempotencyKeyReusedForDifferentTransferIsRejected) {
+    const auto from = funded(1000);
+    const auto to = funded(0);
+    const auto other = funded(0);
+    wallets().transfer(from, to, 300, "key-1");
+
+    EXPECT_EQ(errorOf([&] { wallets().transfer(from, to, 301, "key-1"); }),
+              Code::IdempotencyKeyReused);
+    EXPECT_EQ(errorOf([&] { wallets().transfer(from, other, 300, "key-1"); }),
+              Code::IdempotencyKeyReused);
+    EXPECT_EQ(errorOf([&] { wallets().transfer(to, from, 300, "key-1"); }),
+              Code::IdempotencyKeyReused);
+    EXPECT_EQ(wallets().find(from).balance, 700);
+    EXPECT_EQ(scalar("SELECT count(*) FROM transfers"), "1");
+}
+
+TEST_F(WalletRepositoryTest, FailedTransferDoesNotConsumeIdempotencyKey) {
+    const auto from = funded(100);
+    const auto to = funded(0);
+
+    EXPECT_EQ(errorOf([&] { wallets().transfer(from, to, 300, "key-1"); }),
+              Code::InsufficientFunds);
+    wallets().topup(from, 200);
+
+    EXPECT_EQ(wallets().transfer(from, to, 300, "key-1").fromBalance, 0);
+    EXPECT_EQ(wallets().find(to).balance, 300);
+}
+
+TEST_F(WalletRepositoryTest, DistinctIdempotencyKeysTransferIndependently) {
+    const auto from = funded(1000);
+    const auto to = funded(0);
+    const auto first = wallets().transfer(from, to, 300, "key-1");
+    const auto second = wallets().transfer(from, to, 300, "key-2");
+    EXPECT_NE(first.id, second.id);
+    EXPECT_EQ(wallets().find(from).balance, 400);
+}
+
+TEST_F(WalletRepositoryTest, TransfersWithoutIdempotencyKeyAreNotDeduplicated) {
+    const auto from = funded(1000);
+    const auto to = funded(0);
+    wallets().transfer(from, to, 300);
+    wallets().transfer(from, to, 300);
+    EXPECT_EQ(wallets().find(from).balance, 400);
+    EXPECT_EQ(scalar("SELECT count(*) FROM transfers "
+                     "WHERE idempotency_key IS NULL"),
+              "2");
+}
+
+TEST_F(WalletRepositoryTest, ConcurrentRequestsWithSameIdempotencyKeyTransferOnce) {
+    constexpr int kThreads = 8;
+    const auto from = funded(1000);
+    const auto to = funded(0);
+
+    std::vector<std::string> ids(kThreads);
+    std::atomic<int> unexpected{0};
+    std::vector<std::thread> threads;
+    for (int t = 0; t < kThreads; ++t) {
+        threads.emplace_back([&, t] {
+            try {
+                ids[t] = wallets().transfer(from, to, 300, "key-1").id;
+            } catch (...) {
+                ++unexpected;
+            }
+        });
+    }
+    for (auto &thread : threads)
+        thread.join();
+
+    EXPECT_EQ(unexpected, 0);
+    for (const auto &id : ids)
+        EXPECT_EQ(id, ids.front());
+    EXPECT_EQ(wallets().find(from).balance, 700);
+    EXPECT_EQ(wallets().find(to).balance, 300);
+    EXPECT_EQ(scalar("SELECT count(*) FROM transfers"), "1");
+}
+
 TEST_F(WalletRepositoryTest, ConcurrentOppositeTransfersPreserveTotal) {
     constexpr int kThreads = 8;
     constexpr int kIterations = 50;

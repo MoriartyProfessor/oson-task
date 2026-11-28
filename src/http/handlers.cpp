@@ -64,6 +64,19 @@ std::int64_t amountField(const rapidjson::Document &doc) {
     return it->value.GetInt64();
 }
 
+constexpr std::size_t kMaxIdempotencyKeyLength = 255;
+
+std::optional<std::string> idempotencyKey(const Request &req) {
+    const auto it = req.find("Idempotency-Key");
+    if (it == req.end())
+        return std::nullopt;
+    const std::string_view key(it->value().data(), it->value().size());
+    if (key.empty() || key.size() > kMaxIdempotencyKeyLength)
+        throw RequestError(http::status::bad_request,
+                           "'Idempotency-Key' must be 1 to 255 characters");
+    return std::string(key);
+}
+
 constexpr std::int64_t kDefaultHistoryLimit = 20;
 constexpr std::int64_t kMaxHistoryLimit = 100;
 
@@ -148,6 +161,7 @@ http::status statusOf(Code code) {
     case Code::InvalidOwner:
     case Code::InvalidAmount:
     case Code::SameWallet:
+    case Code::IdempotencyKeyReused:
         return http::status::unprocessable_entity;
     case Code::InsufficientFunds:
     case Code::BalanceOverflow:
@@ -239,7 +253,8 @@ void addWalletRoutes(Router &router, db::WalletRepository &wallets) {
                      const auto from = stringField(doc, "from");
                      const auto to = stringField(doc, "to");
                      const auto amount = amountField(doc);
-                     const auto transfer = wallets.transfer(from, to, amount);
+                     const auto transfer = wallets.transfer(
+                         from, to, amount, idempotencyKey(req));
                      return json(http::status::created, [&](Writer &w) {
                          put(w, "id", transfer.id);
                          put(w, "from", from);

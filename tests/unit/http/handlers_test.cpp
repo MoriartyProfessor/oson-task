@@ -84,6 +84,15 @@ class HandlerTest : public DbTest {
                R"(","amount":)" + amount + "}";
     }
 
+    Response transferWithKey(std::string body, std::string_view key) {
+        Request req{http::verb::post, "/transfers", 11};
+        req.set(http::field::content_type, "application/json");
+        req.set("Idempotency-Key", key);
+        req.body() = std::move(body);
+        req.prepare_payload();
+        return router_.route(req);
+    }
+
     std::int64_t balanceOf(const std::string &id) {
         return wallets_->find(id).balance;
     }
@@ -275,6 +284,47 @@ TEST_F(HandlerTest, TransferRequiresAllFields) {
         EXPECT_EQ(post("/transfers", body).result(), http::status::bad_request)
             << body;
     EXPECT_EQ(balanceOf(from), 100);
+}
+
+TEST_F(HandlerTest, TransferWithSameIdempotencyKeyIsReplayed) {
+    const auto from = funded(1000);
+    const auto to = createWallet();
+    const auto body = transferBody(from, to, "300");
+
+    const auto first = transferWithKey(body, "key-1");
+    const auto second = transferWithKey(body, "key-1");
+
+    EXPECT_EQ(first.result(), http::status::created);
+    EXPECT_EQ(second.result(), first.result());
+    EXPECT_EQ(second.body(), first.body());
+    EXPECT_EQ(balanceOf(from), 700);
+    EXPECT_EQ(balanceOf(to), 300);
+}
+
+TEST_F(HandlerTest, IdempotencyKeyReusedForDifferentTransferIsRejected) {
+    const auto from = funded(1000);
+    const auto to = createWallet();
+    transferWithKey(transferBody(from, to, "300"), "key-1");
+
+    const auto res = transferWithKey(transferBody(from, to, "400"), "key-1");
+    EXPECT_EQ(res.result(), http::status::unprocessable_entity);
+    EXPECT_EQ(str(parse(res), "error"),
+              "idempotency key was already used for a different transfer");
+    EXPECT_EQ(balanceOf(from), 700);
+}
+
+TEST_F(HandlerTest, InvalidIdempotencyKeyIsBadRequest) {
+    const auto from = funded(1000);
+    const auto to = createWallet();
+    for (const auto &key : {std::string(), std::string(256, 'k')})
+        EXPECT_EQ(transferWithKey(transferBody(from, to, "300"), key).result(),
+                  http::status::bad_request)
+            << key.size();
+    EXPECT_EQ(transferWithKey(transferBody(from, to, "300"),
+                              std::string(255, 'k'))
+                  .result(),
+              http::status::created);
+    EXPECT_EQ(balanceOf(from), 700);
 }
 
 TEST_F(HandlerTest, HistoryUsesDefaultPaging) {
