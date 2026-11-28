@@ -17,6 +17,7 @@ find_path(RAPIDJSON_INCLUDE_DIR rapidjson/document.h REQUIRED)
      src/main.cpp
      src/db/connection.cpp
      src/db/pool.cpp
+     src/db/wallets.cpp
      src/http/response.cpp
      src/http/router.cpp
      src/http/server.cpp
