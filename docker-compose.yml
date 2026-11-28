@@ -18,6 +18,11 @@ services:
     build: .
     environment:
       MINI_WALLET_DB_URL: postgresql://wallet:wallet@db:5432/wallet
+      MINI_WALLET_PORT: "8080"
+      MINI_WALLET_DB_POOL_SIZE: "8"
+      MINI_WALLET_DB_ACQUIRE_TIMEOUT_MS: "2000"
+      MINI_WALLET_IO_THREADS: "2"
+      MINI_WALLET_LOG_LEVEL: info
     ports:
       - "8080:8080"
     depends_on:
