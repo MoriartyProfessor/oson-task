@@ -247,3 +247,58 @@ TEST_F(WalletRepositoryTest, ConcurrentOppositeTransfersPreserveTotal) {
                          {id}),
                   std::to_string(wallets().find(id).balance));
 }
+
+TEST_F(WalletRepositoryTest, HistoryOfNewWalletIsEmpty) {
+    EXPECT_TRUE(wallets().history(funded(0), 20, 0).empty());
+}
+
+TEST_F(WalletRepositoryTest, HistoryListsOperationsNewestFirst) {
+    const auto a = funded(1000);
+    const auto b = funded(0);
+    const auto transfer = wallets().transfer(a, b, 300);
+
+    const auto entries = wallets().history(a, 20, 0);
+    ASSERT_EQ(entries.size(), 2u);
+    EXPECT_EQ(entries[0].kind, "transfer_out");
+    EXPECT_EQ(entries[0].amount, -300);
+    EXPECT_EQ(entries[0].balanceAfter, 700);
+    EXPECT_EQ(entries[0].transferId, transfer.id);
+    EXPECT_EQ(entries[1].kind, "topup");
+    EXPECT_EQ(entries[1].amount, 1000);
+    EXPECT_EQ(entries[1].balanceAfter, 1000);
+    EXPECT_FALSE(entries[1].transferId.has_value());
+    EXPECT_GT(entries[0].id, entries[1].id);
+
+    const auto incoming = wallets().history(b, 20, 0);
+    ASSERT_EQ(incoming.size(), 1u);
+    EXPECT_EQ(incoming[0].kind, "transfer_in");
+    EXPECT_EQ(incoming[0].amount, 300);
+    EXPECT_EQ(incoming[0].transferId, transfer.id);
+}
+
+TEST_F(WalletRepositoryTest, HistoryPagesWithLimitAndOffset) {
+    const auto id = funded(0);
+    for (int amount = 1; amount <= 5; ++amount)
+        wallets().topup(id, amount);
+
+    const auto page = wallets().history(id, 2, 1);
+    ASSERT_EQ(page.size(), 2u);
+    EXPECT_EQ(page[0].amount, 4);
+    EXPECT_EQ(page[1].amount, 3);
+    EXPECT_TRUE(wallets().history(id, 2, 5).empty());
+}
+
+TEST_F(WalletRepositoryTest, HistoryTimestampIsUtcIso8601) {
+    const auto id = funded(10);
+    const auto createdAt = wallets().history(id, 1, 0).at(0).createdAt;
+    EXPECT_EQ(createdAt.size(), 27u) << createdAt;
+    EXPECT_EQ(createdAt[10], 'T');
+    EXPECT_EQ(createdAt.back(), 'Z');
+}
+
+TEST_F(WalletRepositoryTest, HistoryOfUnknownWalletIsNotFound) {
+    EXPECT_EQ(errorOf([&] { wallets().history(kUnknownId, 20, 0); }),
+              Code::NotFound);
+    EXPECT_EQ(errorOf([&] { wallets().history("bad", 20, 0); }),
+              Code::NotFound);
+}

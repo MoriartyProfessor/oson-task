@@ -2,7 +2,7 @@
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-build_dir="${1:-$here/../../../build}"
+build_dir="${1:-$here/../../build}"
 container="mini-wallet-test-db"
 port="${MINI_WALLET_TEST_DB_PORT:-55432}"
 read -r -a docker <<< "${DOCKER:-docker}"
@@ -36,4 +36,4 @@ if [[ -z "${ready:-}" ]]; then
 fi
 
 export MINI_WALLET_TEST_DB_URL="postgresql://wallet:wallet@127.0.0.1:$port/wallet"
-ctest --test-dir "$build_dir" -L db --output-on-failure
+ctest --test-dir "$build_dir" --output-on-failure

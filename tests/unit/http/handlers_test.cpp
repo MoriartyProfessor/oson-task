@@ -276,3 +276,88 @@ TEST_F(HandlerTest, TransferRequiresAllFields) {
             << body;
     EXPECT_EQ(balanceOf(from), 100);
 }
+
+TEST_F(HandlerTest, HistoryUsesDefaultPaging) {
+    const auto id = createWallet();
+    const auto res = call(http::verb::get, "/wallets/" + id + "/history", {}, "");
+    EXPECT_EQ(res.result(), http::status::ok);
+    const auto doc = parse(res);
+    EXPECT_EQ(str(doc, "id"), id);
+    EXPECT_EQ(num(doc, "limit"), 20);
+    EXPECT_EQ(num(doc, "offset"), 0);
+    ASSERT_TRUE(doc["items"].IsArray());
+    EXPECT_EQ(doc["items"].Size(), 0u);
+}
+
+TEST_F(HandlerTest, HistoryReturnsEntries) {
+    const auto from = funded(1000);
+    const auto to = createWallet();
+    const auto transferId =
+        str(parse(post("/transfers", transferBody(from, to, "300"))), "id");
+
+    const auto res =
+        call(http::verb::get, "/wallets/" + from + "/history", {}, "");
+    EXPECT_EQ(res.result(), http::status::ok);
+    const auto doc = parse(res);
+    const auto &items = doc["items"];
+    ASSERT_EQ(items.Size(), 2u);
+
+    EXPECT_STREQ(items[0]["kind"].GetString(), "transfer_out");
+    EXPECT_EQ(items[0]["amount"].GetInt64(), -300);
+    EXPECT_EQ(items[0]["balance_after"].GetInt64(), 700);
+    EXPECT_EQ(items[0]["transfer_id"].GetString(), transferId);
+    EXPECT_TRUE(items[0]["id"].IsInt64());
+    EXPECT_TRUE(items[0]["created_at"].IsString());
+
+    EXPECT_STREQ(items[1]["kind"].GetString(), "topup");
+    EXPECT_EQ(items[1]["amount"].GetInt64(), 1000);
+    EXPECT_TRUE(items[1]["transfer_id"].IsNull());
+}
+
+TEST_F(HandlerTest, HistoryAppliesLimitAndOffset) {
+    const auto id = createWallet();
+    for (const auto *amount : {"1", "2", "3", "4", "5"})
+        post("/wallets/" + id + "/topup", std::string(R"({"amount":)") + amount + "}");
+
+    const auto res = call(http::verb::get,
+                          "/wallets/" + id + "/history?limit=2&offset=1", {}, "");
+    EXPECT_EQ(res.result(), http::status::ok);
+    const auto doc = parse(res);
+    EXPECT_EQ(num(doc, "limit"), 2);
+    EXPECT_EQ(num(doc, "offset"), 1);
+    const auto &items = doc["items"];
+    ASSERT_EQ(items.Size(), 2u);
+    EXPECT_EQ(items[0]["amount"].GetInt64(), 4);
+    EXPECT_EQ(items[1]["amount"].GetInt64(), 3);
+}
+
+TEST_F(HandlerTest, HistoryRejectsInvalidPaging) {
+    const auto id = createWallet();
+    for (const auto *query :
+         {"limit=0", "limit=101", "limit=-1", "limit=abc", "limit=", "limit",
+          "limit=1.5", "limit=+5", "offset=-1", "offset=abc", "offset=",
+          "offset=99999999999999999999"}) {
+        const auto res = call(http::verb::get,
+                              "/wallets/" + id + "/history?" + query, {}, "");
+        EXPECT_EQ(res.result(), http::status::bad_request) << query;
+        EXPECT_TRUE(parse(res).HasMember("error")) << query;
+    }
+}
+
+TEST_F(HandlerTest, HistoryAcceptsLimitBounds) {
+    const auto id = createWallet();
+    for (const auto *query : {"limit=1", "limit=100", "offset=0", "other=x"})
+        EXPECT_EQ(call(http::verb::get, "/wallets/" + id + "/history?" + query,
+                       {}, "")
+                      .result(),
+                  http::status::ok)
+            << query;
+}
+
+TEST_F(HandlerTest, HistoryOfUnknownWalletIsNotFound) {
+    for (const std::string id : {kUnknownId, "not-a-uuid"}) {
+        const auto res =
+            call(http::verb::get, "/wallets/" + id + "/history", {}, "");
+        EXPECT_EQ(res.result(), http::status::not_found) << id;
+    }
+}
