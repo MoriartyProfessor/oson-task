@@ -31,8 +31,9 @@ std::string endpointToString(const tcp::socket &socket) {
 
 } // namespace
 
-Session::Session(tcp::socket &&socket)
-    : stream_(std::move(socket)), remote_(endpointToString(stream_.socket())) {}
+Session::Session(tcp::socket &&socket, const Router &router)
+    : router_(router), stream_(std::move(socket)),
+      remote_(endpointToString(stream_.socket())) {}
 
 void Session::run() {
     spdlog::debug("Connection opened: {}", remote_);
@@ -74,16 +75,14 @@ void Session::onRead(beast::error_code ec, std::size_t) {
     auto req = parser_->release();
     logRequest(req);
 
-    sendError(http::status::not_implemented, "not implemented", req.version(),
-              req.keep_alive());
+    sendResponse(router_.route(req));
 }
 
 void Session::sendError(http::status status, std::string_view message,
                         unsigned version, bool keepAlive) {
-    http::response<http::string_body> res{status, version};
-    res.set(http::field::content_type, "application/json");
+    auto res = errorResponse(status, message);
+    res.version(version);
     res.keep_alive(keepAlive);
-    res.body() = R"({"error":")" + std::string(message) + R"("})";
     res.prepare_payload();
 
     sendResponse(std::move(res));
