@@ -3,6 +3,7 @@
 
 #include "router.hpp"
 
+#include <boost/asio/any_io_executor.hpp>
 #include <boost/asio/ip/tcp.hpp>
 #include <boost/beast/core.hpp>
 #include <boost/beast/http.hpp>
@@ -17,7 +18,8 @@ namespace mini_wallet {
 
 class Session : public std::enable_shared_from_this<Session> {
   public:
-    Session(boost::asio::ip::tcp::socket &&socket, const Router &router);
+    Session(boost::asio::ip::tcp::socket &&socket, const Router &router,
+            boost::asio::any_io_executor worker);
 
     void run();
 
@@ -38,6 +40,7 @@ class Session : public std::enable_shared_from_this<Session> {
     void onDrain(boost::beast::error_code ec, std::size_t bytes);
 
     const Router &router_;
+    boost::asio::any_io_executor worker_;
     boost::beast::tcp_stream stream_;
     boost::beast::flat_buffer buffer_;
     std::optional<

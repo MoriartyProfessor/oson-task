@@ -1,6 +1,7 @@
 #include "session.hpp"
 
 #include <boost/asio/dispatch.hpp>
+#include <boost/asio/post.hpp>
 #include <spdlog/spdlog.h>
 
 #include <chrono>
@@ -31,8 +32,9 @@ std::string endpointToString(const tcp::socket &socket) {
 
 } // namespace
 
-Session::Session(tcp::socket &&socket, const Router &router)
-    : router_(router), stream_(std::move(socket)),
+Session::Session(tcp::socket &&socket, const Router &router,
+                 net::any_io_executor worker)
+    : router_(router), worker_(std::move(worker)), stream_(std::move(socket)),
       remote_(endpointToString(stream_.socket())) {}
 
 void Session::run() {
@@ -75,7 +77,13 @@ void Session::onRead(beast::error_code ec, std::size_t) {
     auto req = parser_->release();
     logRequest(req);
 
-    sendResponse(router_.route(req));
+    net::post(worker_, [self = shared_from_this(), req = std::move(req),
+                        io = stream_.get_executor()]() mutable {
+        auto res = self->router_.route(req);
+        net::post(io, [self = std::move(self), res = std::move(res)]() mutable {
+            self->sendResponse(std::move(res));
+        });
+    });
 }
 
 void Session::sendError(http::status status, std::string_view message,
@@ -105,6 +113,8 @@ void Session::logRequest(const http::request<http::string_body> &req) const {
 void Session::sendResponse(http::response<http::string_body> &&res) {
     response_ = std::move(res);
     const bool keepAlive = response_.keep_alive();
+
+    stream_.expires_after(kTimeout);
 
     http::async_write(stream_, response_,
                       beast::bind_front_handler(&Session::onWrite,

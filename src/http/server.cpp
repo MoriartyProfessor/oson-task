@@ -13,8 +13,9 @@ using tcp = net::ip::tcp;
 
 Server::Server(boost::asio::io_context &ioc,
                const boost::asio::ip::tcp::endpoint &endpoint,
-               const Router &router)
-    : ioc_(ioc), acceptor_(net::make_strand(ioc)), router_(router) {
+               const Router &router, net::any_io_executor worker)
+    : ioc_(ioc), acceptor_(net::make_strand(ioc)), router_(router),
+      worker_(std::move(worker)) {
     acceptor_.open(endpoint.protocol());
     acceptor_.set_option(net::socket_base::reuse_address(true));
     acceptor_.bind(endpoint);
@@ -38,7 +39,7 @@ void Server::onAccept(beast::error_code ec, tcp::socket socket) {
             return;
         spdlog::warn("Accept failed: {}", ec.message());
     } else {
-        std::make_shared<Session>(std::move(socket), router_)->run();
+        std::make_shared<Session>(std::move(socket), router_, worker_)->run();
     }
 
     doAccept();

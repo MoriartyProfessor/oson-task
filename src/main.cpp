@@ -4,6 +4,8 @@
 #include "http/router.hpp"
 #include "http/server.hpp"
 
+#include <boost/asio/thread_pool.hpp>
+
 #include <chrono>
 #include <cstdlib>
 #include <exception>
@@ -44,9 +46,10 @@ int main() {
 
     const auto router = makeRouter(wallets);
     boost::asio::io_context ioc;
+    boost::asio::thread_pool dbWorkers(kDbPoolSize);
     std::make_shared<mini_wallet::Server>(
         ioc, boost::asio::ip::tcp::endpoint{boost::asio::ip::tcp::v4(), 8080},
-        router)
+        router, dbWorkers.get_executor())
         ->run();
     ioc.run();
     return 0;

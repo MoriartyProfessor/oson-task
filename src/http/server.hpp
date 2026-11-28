@@ -3,6 +3,7 @@
 
 #include "router.hpp"
 
+#include <boost/asio/any_io_executor.hpp>
 #include <boost/asio/io_context.hpp>
 #include <boost/asio/ip/tcp.hpp>
 #include <boost/beast/core/error.hpp>
@@ -15,7 +16,7 @@ class Server : public std::enable_shared_from_this<Server> {
   public:
     Server(boost::asio::io_context &ioc,
            const boost::asio::ip::tcp::endpoint &endpoint,
-           const Router &router);
+           const Router &router, boost::asio::any_io_executor worker);
 
     void run();
 
@@ -27,6 +28,7 @@ class Server : public std::enable_shared_from_this<Server> {
     boost::asio::io_context &ioc_;
     boost::asio::ip::tcp::acceptor acceptor_;
     const Router &router_;
+    boost::asio::any_io_executor worker_;
 };
 
 } // namespace mini_wallet
