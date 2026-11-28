@@ -34,3 +34,23 @@ target_link_libraries(mini_wallet_tests PRIVATE
 )
 
 gtest_discover_tests(mini_wallet_tests)
+
+add_executable(mini_wallet_db_tests
+    db/connection_test.cpp
+    db/pool_test.cpp
+    ${PROJECT_SOURCE_DIR}/src/db/connection.cpp
+    ${PROJECT_SOURCE_DIR}/src/db/pool.cpp
+)
+
+target_include_directories(mini_wallet_db_tests PRIVATE
+    ${PROJECT_SOURCE_DIR}/src
+)
+
+target_link_libraries(mini_wallet_db_tests PRIVATE
+    PostgreSQL::PostgreSQL
+    spdlog::spdlog
+    Threads::Threads
+    GTest::gtest_main
+)
+
+gtest_discover_tests(mini_wallet_db_tests PROPERTIES LABELS db)
