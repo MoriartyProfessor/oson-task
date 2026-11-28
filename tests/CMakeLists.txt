@@ -38,8 +38,14 @@ gtest_discover_tests(mini_wallet_tests)
 add_executable(mini_wallet_db_tests
     unit/db/connection_test.cpp
     unit/db/pool_test.cpp
+    unit/db/wallets_test.cpp
     ${PROJECT_SOURCE_DIR}/src/db/connection.cpp
     ${PROJECT_SOURCE_DIR}/src/db/pool.cpp
+    ${PROJECT_SOURCE_DIR}/src/db/wallets.cpp
+)
+
+target_compile_definitions(mini_wallet_db_tests PRIVATE
+    MINI_WALLET_SCHEMA_PATH="${PROJECT_SOURCE_DIR}/schema.sql"
 )
 
 target_include_directories(mini_wallet_db_tests PRIVATE

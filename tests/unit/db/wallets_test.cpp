@@ -1,0 +1,274 @@
+#include "db/wallets.hpp"
+#include "test_db.hpp"
+
+#include <gtest/gtest.h>
+#include <libpq-fe.h>
+
+#include <atomic>
+#include <cctype>
+#include <cstdint>
+#include <chrono>
+#include <fstream>
+#include <memory>
+#include <optional>
+#include <sstream>
+#include <string>
+#include <thread>
+#include <vector>
+
+using mini_wallet::db::Connection;
+using mini_wallet::db::ConnectionPool;
+using mini_wallet::db::WalletError;
+using mini_wallet::db::WalletRepository;
+using mini_wallet::test::DbTest;
+using Code = WalletError::Code;
+using namespace std::chrono_literals;
+
+namespace {
+
+constexpr const char *kOwner = "998901234567";
+constexpr const char *kUnknownId = "00000000-0000-0000-0000-000000000000";
+
+std::string readFile(const char *path) {
+    std::ifstream file(path);
+    std::stringstream content;
+    content << file.rdbuf();
+    return content.str();
+}
+
+template <typename Body> std::optional<Code> errorOf(Body &&body) {
+    try {
+        body();
+    } catch (const WalletError &e) {
+        return e.code();
+    }
+    return std::nullopt;
+}
+
+}
+
+class WalletRepositoryTest : public DbTest {
+  protected:
+    void SetUp() override {
+        DbTest::SetUp();
+        if (IsSkipped())
+            return;
+        resetSchema();
+        pool_ = std::make_unique<ConnectionPool>(url(), 8, 5s);
+        wallets_ = std::make_unique<WalletRepository>(*pool_);
+    }
+
+    WalletRepository &wallets() { return *wallets_; }
+
+    std::string scalar(const char *sql, const std::vector<std::string> &params = {}) {
+        return std::string(Connection(url()).exec(sql, params).value(0, 0));
+    }
+
+    std::string funded(std::int64_t balance) {
+        const auto id = wallets().create(kOwner).id;
+        if (balance > 0)
+            wallets().topup(id, balance);
+        return id;
+    }
+
+  private:
+    void resetSchema() {
+        std::unique_ptr<PGconn, decltype(&PQfinish)> conn(
+            PQconnectdb(url().c_str()), &PQfinish);
+        ASSERT_EQ(PQstatus(conn.get()), CONNECTION_OK);
+        for (const auto &sql :
+             {std::string("SET client_min_messages = warning;"
+                          "DROP TABLE IF EXISTS history_book, transfers, wallets"),
+              readFile(MINI_WALLET_SCHEMA_PATH)}) {
+            std::unique_ptr<PGresult, decltype(&PQclear)> res(
+                PQexec(conn.get(), sql.c_str()), &PQclear);
+            ASSERT_EQ(PQresultStatus(res.get()), PGRES_COMMAND_OK)
+                << PQerrorMessage(conn.get());
+        }
+    }
+
+    std::unique_ptr<ConnectionPool> pool_;
+    std::unique_ptr<WalletRepository> wallets_;
+};
+
+TEST_F(WalletRepositoryTest, CreateReturnsEmptyWallet) {
+    const auto wallet = wallets().create(kOwner);
+    EXPECT_EQ(wallet.id.size(), 36u);
+    EXPECT_EQ(wallet.owner, kOwner);
+    EXPECT_EQ(wallet.balance, 0);
+}
+
+TEST_F(WalletRepositoryTest, CreateRejectsInvalidOwner) {
+    EXPECT_EQ(errorOf([&] { wallets().create("12345"); }), Code::InvalidOwner);
+    EXPECT_EQ(scalar("SELECT count(*) FROM wallets"), "0");
+}
+
+TEST_F(WalletRepositoryTest, FindReturnsStoredWallet) {
+    const auto created = wallets().create(kOwner);
+    const auto found = wallets().find(created.id);
+    EXPECT_EQ(found.id, created.id);
+    EXPECT_EQ(found.owner, kOwner);
+    EXPECT_EQ(found.balance, 0);
+}
+
+TEST_F(WalletRepositoryTest, FindUnknownIsNotFound) {
+    EXPECT_EQ(errorOf([&] { wallets().find(kUnknownId); }), Code::NotFound);
+}
+
+TEST_F(WalletRepositoryTest, FindMalformedIdIsNotFound) {
+    EXPECT_EQ(errorOf([&] { wallets().find("not-a-uuid"); }), Code::NotFound);
+}
+
+TEST_F(WalletRepositoryTest, TopupAddsToBalanceAndRecordsHistory) {
+    const auto id = wallets().create(kOwner).id;
+    EXPECT_EQ(wallets().topup(id, 150000), 150000);
+    EXPECT_EQ(wallets().topup(id, 50000), 200000);
+    EXPECT_EQ(wallets().find(id).balance, 200000);
+    EXPECT_EQ(scalar("SELECT count(*) FROM history_book "
+                     "WHERE wallet_id = $1 AND kind = 'topup'",
+                     {id}),
+              "2");
+    EXPECT_EQ(scalar("SELECT balance_after FROM history_book "
+                     "WHERE wallet_id = $1 ORDER BY id DESC LIMIT 1",
+                     {id}),
+              "200000");
+}
+
+TEST_F(WalletRepositoryTest, TopupRejectsNonPositiveAmount) {
+    const auto id = wallets().create(kOwner).id;
+    EXPECT_EQ(errorOf([&] { wallets().topup(id, 0); }), Code::InvalidAmount);
+    EXPECT_EQ(errorOf([&] { wallets().topup(id, -1); }), Code::InvalidAmount);
+    EXPECT_EQ(wallets().find(id).balance, 0);
+}
+
+TEST_F(WalletRepositoryTest, TopupUnknownIsNotFound) {
+    EXPECT_EQ(errorOf([&] { wallets().topup(kUnknownId, 1); }), Code::NotFound);
+    EXPECT_EQ(errorOf([&] { wallets().topup("bad", 1); }), Code::NotFound);
+}
+
+TEST_F(WalletRepositoryTest, TopupOverflowIsRejected) {
+    const auto id = funded(INT64_MAX);
+    EXPECT_EQ(errorOf([&] { wallets().topup(id, 1); }), Code::BalanceOverflow);
+    EXPECT_EQ(wallets().find(id).balance, INT64_MAX);
+}
+
+TEST_F(WalletRepositoryTest, TransferMovesFundsAndRecordsIt) {
+    const auto from = funded(100000);
+    const auto to = funded(10000);
+
+    const auto transfer = wallets().transfer(from, to, 30000);
+    EXPECT_EQ(transfer.fromBalance, 70000);
+    EXPECT_EQ(transfer.toBalance, 40000);
+    EXPECT_EQ(wallets().find(from).balance, 70000);
+    EXPECT_EQ(wallets().find(to).balance, 40000);
+
+    EXPECT_EQ(scalar("SELECT count(*) FROM transfers WHERE id = $1 "
+                     "AND from_wallet = $2 AND to_wallet = $3 AND amount = 30000",
+                     {transfer.id, from, to}),
+              "1");
+    EXPECT_EQ(scalar("SELECT amount || ':' || balance_after FROM history_book "
+                     "WHERE transfer_id = $1 AND wallet_id = $2 "
+                     "AND kind = 'transfer_out'",
+                     {transfer.id, from}),
+              "-30000:70000");
+    EXPECT_EQ(scalar("SELECT amount || ':' || balance_after FROM history_book "
+                     "WHERE transfer_id = $1 AND wallet_id = $2 "
+                     "AND kind = 'transfer_in'",
+                     {transfer.id, to}),
+              "30000:40000");
+}
+
+TEST_F(WalletRepositoryTest, TransferOfWholeBalanceLeavesZero) {
+    const auto from = funded(500);
+    const auto to = funded(0);
+    EXPECT_EQ(wallets().transfer(from, to, 500).fromBalance, 0);
+}
+
+TEST_F(WalletRepositoryTest, TransferWithInsufficientFundsChangesNothing) {
+    const auto from = funded(100);
+    const auto to = funded(0);
+    EXPECT_EQ(errorOf([&] { wallets().transfer(from, to, 101); }),
+              Code::InsufficientFunds);
+    EXPECT_EQ(wallets().find(from).balance, 100);
+    EXPECT_EQ(wallets().find(to).balance, 0);
+    EXPECT_EQ(scalar("SELECT count(*) FROM transfers"), "0");
+}
+
+TEST_F(WalletRepositoryTest, TransferToSameWalletIsRejected) {
+    const auto id = funded(100);
+    std::string upper = id;
+    for (auto &c : upper)
+        c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+    EXPECT_EQ(errorOf([&] { wallets().transfer(id, id, 1); }), Code::SameWallet);
+    EXPECT_EQ(errorOf([&] { wallets().transfer(id, upper, 1); }),
+              Code::SameWallet);
+    EXPECT_EQ(wallets().find(id).balance, 100);
+}
+
+TEST_F(WalletRepositoryTest, TransferWithUnknownWalletIsNotFound) {
+    const auto id = funded(100);
+    EXPECT_EQ(errorOf([&] { wallets().transfer(id, kUnknownId, 1); }),
+              Code::NotFound);
+    EXPECT_EQ(errorOf([&] { wallets().transfer(kUnknownId, id, 1); }),
+              Code::NotFound);
+    EXPECT_EQ(errorOf([&] { wallets().transfer(id, "bad", 1); }),
+              Code::NotFound);
+    EXPECT_EQ(wallets().find(id).balance, 100);
+}
+
+TEST_F(WalletRepositoryTest, TransferRejectsNonPositiveAmount) {
+    const auto from = funded(100);
+    const auto to = funded(0);
+    EXPECT_EQ(errorOf([&] { wallets().transfer(from, to, 0); }),
+              Code::InvalidAmount);
+    EXPECT_EQ(errorOf([&] { wallets().transfer(from, to, -5); }),
+              Code::InvalidAmount);
+}
+
+TEST_F(WalletRepositoryTest, TransferOverflowIsRejectedAndRolledBack) {
+    const auto from = funded(10);
+    const auto to = funded(INT64_MAX);
+    EXPECT_EQ(errorOf([&] { wallets().transfer(from, to, 1); }),
+              Code::BalanceOverflow);
+    EXPECT_EQ(wallets().find(from).balance, 10);
+    EXPECT_EQ(scalar("SELECT count(*) FROM transfers"), "0");
+}
+
+TEST_F(WalletRepositoryTest, ConcurrentOppositeTransfersPreserveTotal) {
+    constexpr int kThreads = 8;
+    constexpr int kIterations = 50;
+    const auto a = funded(1000);
+    const auto b = funded(1000);
+
+    std::atomic<int> succeeded{0};
+    std::atomic<int> unexpected{0};
+    std::vector<std::thread> threads;
+    for (int t = 0; t < kThreads; ++t) {
+        threads.emplace_back([&, t] {
+            for (int i = 0; i < kIterations; ++i) {
+                const bool forward = (t + i) % 2 == 0;
+                try {
+                    wallets().transfer(forward ? a : b, forward ? b : a, 7);
+                    ++succeeded;
+                } catch (const WalletError &e) {
+                    if (e.code() != Code::InsufficientFunds)
+                        ++unexpected;
+                } catch (...) {
+                    ++unexpected;
+                }
+            }
+        });
+    }
+    for (auto &thread : threads)
+        thread.join();
+
+    EXPECT_EQ(unexpected, 0);
+    EXPECT_EQ(wallets().find(a).balance + wallets().find(b).balance, 2000);
+    EXPECT_EQ(scalar("SELECT count(*) FROM transfers"),
+              std::to_string(succeeded.load()));
+    for (const auto &id : {a, b})
+        EXPECT_EQ(scalar("SELECT sum(amount) FROM history_book "
+                         "WHERE wallet_id = $1",
+                         {id}),
+                  std::to_string(wallets().find(id).balance));
+}
