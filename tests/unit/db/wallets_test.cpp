@@ -2,16 +2,13 @@
 #include "test_db.hpp"
 
 #include <gtest/gtest.h>
-#include <libpq-fe.h>
 
 #include <atomic>
 #include <cctype>
 #include <cstdint>
 #include <chrono>
-#include <fstream>
 #include <memory>
 #include <optional>
-#include <sstream>
 #include <string>
 #include <thread>
 #include <vector>
@@ -28,13 +25,6 @@ namespace {
 
 constexpr const char *kOwner = "998901234567";
 constexpr const char *kUnknownId = "00000000-0000-0000-0000-000000000000";
-
-std::string readFile(const char *path) {
-    std::ifstream file(path);
-    std::stringstream content;
-    content << file.rdbuf();
-    return content.str();
-}
 
 template <typename Body> std::optional<Code> errorOf(Body &&body) {
     try {
@@ -72,21 +62,6 @@ class WalletRepositoryTest : public DbTest {
     }
 
   private:
-    void resetSchema() {
-        std::unique_ptr<PGconn, decltype(&PQfinish)> conn(
-            PQconnectdb(url().c_str()), &PQfinish);
-        ASSERT_EQ(PQstatus(conn.get()), CONNECTION_OK);
-        for (const auto &sql :
-             {std::string("SET client_min_messages = warning;"
-                          "DROP TABLE IF EXISTS history_book, transfers, wallets"),
-              readFile(MINI_WALLET_SCHEMA_PATH)}) {
-            std::unique_ptr<PGresult, decltype(&PQclear)> res(
-                PQexec(conn.get(), sql.c_str()), &PQclear);
-            ASSERT_EQ(PQresultStatus(res.get()), PGRES_COMMAND_OK)
-                << PQerrorMessage(conn.get());
-        }
-    }
-
     std::unique_ptr<ConnectionPool> pool_;
     std::unique_ptr<WalletRepository> wallets_;
 };

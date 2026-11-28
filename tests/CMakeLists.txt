@@ -39,9 +39,13 @@ add_executable(mini_wallet_db_tests
     unit/db/connection_test.cpp
     unit/db/pool_test.cpp
     unit/db/wallets_test.cpp
+    unit/http/handlers_test.cpp
     ${PROJECT_SOURCE_DIR}/src/db/connection.cpp
     ${PROJECT_SOURCE_DIR}/src/db/pool.cpp
     ${PROJECT_SOURCE_DIR}/src/db/wallets.cpp
+    ${PROJECT_SOURCE_DIR}/src/http/handlers.cpp
+    ${PROJECT_SOURCE_DIR}/src/http/response.cpp
+    ${PROJECT_SOURCE_DIR}/src/http/router.cpp
 )
 
 target_compile_definitions(mini_wallet_db_tests PRIVATE
@@ -51,8 +55,12 @@ target_compile_definitions(mini_wallet_db_tests PRIVATE
 target_include_directories(mini_wallet_db_tests PRIVATE
     ${PROJECT_SOURCE_DIR}/src
 )
+target_include_directories(mini_wallet_db_tests SYSTEM PRIVATE
+    ${RAPIDJSON_INCLUDE_DIR}
+)
 
 target_link_libraries(mini_wallet_db_tests PRIVATE
+    Boost::headers
     PostgreSQL::PostgreSQL
     spdlog::spdlog
     Threads::Threads
